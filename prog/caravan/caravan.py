@@ -1,314 +1,226 @@
-"""
-Караван (мини-игра из Fallout: New Vegas) - Python + tkinter.
+"""Караван — карточная игра для Python 3.9+."""
+import sys
+import os
 
-Механика во многом повторяет оригинал:
-  * 2 каравана у игрока и у ИИ, по 3 карты в каждом
-  * Разрешена последовательность: карты в караване идут с шагом 1
-    (по возрастанию или по убыванию), направление задаётся первой парой
-  * Масти ♥/♦ "переворачивают" направление (? требуется сверка)
-  * Лицевые карты: J - снимает карту и кладёт свою; Q - разворот;
-    K - удваивает сумму своей карты (? требуется сверка)
-  * Караван "готов", когда сумма >= 21 и не перекрыт противником
-  * Побеждает тот, у кого больше готовых караванов; при равенстве
-    сравнивается общая сумма
+try:
+    from .game import Game, Action
+    from .bot import choose_action
+except ImportError:
+    from game import Game, Action
+    from bot import choose_action
 
-ВНИМАНИЕ: правила помечены "?", их стоит сверить с оригиналом.
-Все ключевые места вынесены в функции/константы ниже.
-"""
-
-import random
-import tkinter as tk
-from tkinter import messagebox
-
-SUITS = ["♠", "♥", "♦", "♣"]
-RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
-FACE_RANKS = {"J": 11, "Q": 12, "K": 13}
-
-TARGET = 21        # сумма для "готовности" каравана
-LANES = 2          # караванов на игрока (как в оригинале)
-LANE_SIZE = 3      # максимум карт в караване
-HAND_SIZE = 5      # карт в руке
-
-# ---------------- Вспомогательные функции механики ----------------
-
-def rank_value(rank):
-    """Числовое значение для порядка (A=1, 2-10, J=11, Q=12, K=13)."""
-    if rank == "A":
-        return 1
-    return int(rank)
+PORTS = [(f'Караван {i}', 21, 26) for i in range(1, 4)]
 
 
-def card_score(rank):
-    """Очки карты в сумму каравана (A=1, 2-10 номинал, лица=?).
-    Предположение: J=2, Q=3, K=4? В оригинале лица имеют особую роль."""
-    if rank == "A":
-        return 1
-    if rank in FACE_RANKS:
-        # В оригинале лицевые очки зависят от правил казино; ставим 10?
-        return 10
-    return int(rank)
+
+RULES = '''Цель каждого каравана — 21–26. Когда во всех трёх парах
+есть лидер, побеждает игрок, выигравший минимум две пары.
+Большая сумма в диапазоне побеждает меньшую; равенство
+или две суммы вне диапазона не определяют лидера.
+
+Начало: 8 карт. Выложите по одной числовой карте в каждый
+свой караван без добора; затем в руке максимум 5 карт.
+Неподходящую карту можно заменить, если колода не пуста.
+
+Выберите карту, затем подсвеченную цель. A = 1.
+Вторая карта задаёт направление. Соблюдайте его либо
+совпадение активной масти. Равные соседние номиналы запрещены.
+
+Фигуры действуют на обеих сторонах, но не на пустом ряду:
+J — убрать карту вместе с усилениями.
+K — удвоить стоимость; несколько королей дают ×2, ×4, ×8…
+Q — на последнюю карту: сменить масть и развернуть направление.
+На одиночной карте дама меняет масть, направление ещё не задано.
+
+Снос своего каравана занимает ход. Все его карты возвращаются
+в вашу колоду. Это полезно при переборе. Замена карты — тоже ход.
+При пустой колоде добор прекращается. Два вынужденных пропуска
+подряд — ничья. После вашего действия отвечает соперник.
+
+Учебная версия: рука 8/3/5 и возврат после сноса заданы
+преподавателем. Джокеров и редактора колод нет.'''
 
 
-def is_face(rank):
-    return rank in FACE_RANKS
-
-
-def is_reverse_suit(suit):
-    """♥/♦ - "реверсивные" масти (? сверка)."""
-    return suit in ("♥", "♦")
-
-
-def lane_value(lane):
-    """Сумма каравана с учётом К (удвоение?)."""
-    total = 0
-    for rank, suit in lane:
-        v = card_score(rank)
-        # Король удваивает собственную карту (?) - предположение
-        if rank == "K":
-            v *= 2
-        total += v
-    return total
-
-
-def can_place(lane, card):
-    """Можно ли положить карту в данный караван.
-    Правила:
-      * в пустой караван - можно любую карту
-      * в непустой - только если она продолжает последовательность
-        (+1 к последней по направлению), либо это лицевая карта
-        (J/Q/K имеют особые правила)
-      * длина < LANE_SIZE
-    """
-    if len(lane) >= LANE_SIZE:
-        return False
-    if not lane:
-        return True
-    rank, suit = card
-    prev_rank, prev_suit = lane[-1]
-
-    # Лицевые карты - особые (упрощённо: любую лицевую можно класть?)
-    if is_face(rank):
-        # Валет - должен совпасть по чему-то? Ставим: любую лицевую можно
-        # (? сверка)
-        return True
-
-    if is_face(prev_rank):
-        # после лицевой - только по масти? упрощённо - нельзя
-        return False
-
-    step = -1 if is_reverse_suit(prev_suit) else 1
-    return rank_value(rank) == rank_value(prev_rank) + step
-
-
-def apply_card(lane, card):
-    """Добавить карту в караван с учётом эффекта лицевых карт.
-    J - снимает карту и кладёт свою (т.е. заменяет последнюю?)
-    Q - разворачивает направление (меняет масть последней ее? нет)
-    K - удваивает значение (учитывается в lane_value)
-    Возвращает новый список.
-    """
-    lane = list(lane)
-    rank, suit = card
-    if rank == "J" and lane:
-        # Валет забирает последнюю карту (?) - оставляем логику
-        lane.pop()
-    lane.append(card)
-    # Q - разворот: если последняя карта дама, следующая масть будет '
-    # реверсивной' — упрощённо меняем масть последней на "реверс"
-    return lane
-
-
-def lane_ready(lane):
-    return lane_value(lane) >= TARGET
-
-
-def lane_beats(lane_a, lane_b):
-    """Побеждает ли караван A караван B по сумме (при готовности)."""
-    if not lane_ready(lane_a):
-        return False
-    if not lane_ready(lane_b):
-        return True
-    return lane_value(lane_a) > lane_value(lane_b)
-
-
-# ---------------- Игровая модель ----------------
-
-def new_deck():
-    deck = [(r, s) for r in RANKS for s in SUITS]
-    random.shuffle(deck)
-    return deck
-
-
-class Game:
-    def __init__(self):
-        self.deck = new_deck()
-        self.player_lanes = [[] for _ in range(LANES)]
-        self.ai_lanes = [[] for _ in range(LANES)]
-        self.player_hand = [self.deck.pop() for _ in range(HAND_SIZE)]
-        self.ai_hand = [self.deck.pop() for _ in range(HAND_SIZE)]
-        self.selected = None
-        self.over = False
-
-    def legal_lanes(self, lanes, card):
-        return [i for i, lane in enumerate(lanes) if can_place(lane, card)]
-
-    def play_player(self, lane_index):
-        if self.selected is None or self.over:
-            return False
-        card = self.player_hand[self.selected]
-        lane = self.player_lanes[lane_index]
-        if not can_place(lane, card):
-            return False
-        self.player_lanes[lane_index] = apply_card(lane, card)
-        self.player_hand.pop(self.selected)
-        self.selected = None
-        self._draw(self.player_hand)
-        self._ai_turn()
-        self._check_end()
-        return True
-
-    def _draw(self, hand):
-        if self.deck and len(hand) < HAND_SIZE:
-            hand.append(self.deck.pop())
-
-    def _ai_turn(self):
-        """Простой ИИ: перебирает все варианты, максимизирует готовность."""
-        if not self.ai_hand or self.over:
-            return
-        best = None
-        for ci, card in enumerate(self.ai_hand):
-            for li in self.legal_lanes(self.ai_lanes, card):
-                new_lane = apply_card(self.ai_lanes[li], card)
-                val = lane_value(new_lane)
-                gain = (1 if lane_ready(new_lane) else 0, -abs(TARGET - val))
-                if best is None or gain > best[0]:
-                    best = (gain, ci, li, new_lane)
-        if best is None:
-            return
-        _, ci, li, new_lane = best
-        self.ai_lanes[li] = new_lane
-        self.ai_hand.pop(ci)
-        self._draw(self.ai_hand)
-
-    def _check_end(self):
-        both_full = not self.deck and not self.player_hand and not self.ai_hand
-        player_done = all(len(l) >= LANE_SIZE for l in self.player_lanes)
-        if both_full or player_done:
-            self.over = True
-
-    def score(self):
-        p = a = 0
-        for pl, al in zip(self.player_lanes, self.ai_lanes):
-            if lane_beats(pl, al):
-                p += 1
-            elif lane_beats(al, pl):
-                a += 1
-        return p, a
-
-
-# ---------------- Интерфейс ----------------
-
-class App:
-    CARD_W, CARD_H = 70, 100
+class Table:
+    """Представление; все решения о допустимости принимает Game."""
 
     def __init__(self, root):
+        global tk, messagebox
+        import tkinter as tk
+        from tkinter import messagebox
         self.root = root
-        root.title("Караван")
-        root.configure(bg="#2b3a2b")
+        self.bot_job = None
+        root.title('Караван')
+        root.geometry('1040x780')
+        root.minsize(900, 680)
+        root.configure(bg='#10232b')
+        self.reset()
+
+    def reset(self):
+        if self.bot_job is not None:
+            self.root.after_cancel(self.bot_job)
+            self.bot_job = None
         self.game = Game()
-
-        self.info = tk.Label(root, font=("Helvetica", 14), bg="#2b3a2b", fg="white")
-        self.info.pack(pady=5)
-
-        self.canvas = tk.Canvas(root, width=900, height=580, bg="#1f2b1f", highlightthickness=0)
-        self.canvas.pack(padx=10)
-        self.canvas.bind("<Button-1>", self.on_click)
-
-        bar = tk.Frame(root, bg="#2b3a2b")
-        bar.pack(pady=5)
-        tk.Button(bar, text="Новая игра", command=self.restart).pack(side=tk.LEFT, padx=5)
-        tk.Label(bar, text="Выберите карту в руке, затем караван.",
-                 bg="#2b3a2b", fg="white").pack(side=tk.LEFT, padx=5)
+        self.selected = None
         self.draw()
 
-    def restart(self):
-        self.game = Game()
+    def result(self):
+        return 'Ничья' if self.game.draw else 'Победа!' if self.game.winner == 0 else 'Поражение'
+
+    def bot_step(self):
+        self.bot_job = None
+        if not self.game.finished and self.game.current == 1:
+            self.game.apply(choose_action(self.game))
+            self.draw()
+            if self.game.finished:
+                messagebox.showinfo('Партия завершена', self.result())
+            self.schedule_bot()
+
+    def schedule_bot(self):
+        if not self.game.finished and self.game.current == 1 and self.bot_job is None:
+            self.bot_job = self.root.after(350, self.bot_step)
+
+    def choose(self, index):
+        if self.game.finished or self.game.current != 0:
+            return
+        self.selected = None if index == self.selected else index
         self.draw()
 
-    def lane_box(self, x, y, lane, label):
-        self.canvas.create_rectangle(x, y, x + LANE_SIZE * 80 + 10, y + 120,
-                                     outline="#8a8", dash=(4, 2))
-        total = lane_value(lane)
-        for i, (r, s) in enumerate(lane):
-            self.draw_card(x + 5 + i * 80, y + 10, f"{r}{s}", face=True)
-        self.canvas.create_text(x + 5, y + 130, anchor="w", fill="white",
-                                text=f"{label}: {total}")
-
-    def draw_card(self, x, y, text, face=True, selected=False):
-        color = "#eee" if face else "#345"
-        outline = "yellow" if selected else "black"
-        self.canvas.create_rectangle(x, y, x + self.CARD_W, y + self.CARD_H,
-                                     fill=color, outline=outline, width=3 if selected else 1)
-        if face:
-            fg = "red" if any(c in text for c in "♥♦") else "black"
-            self.canvas.create_text(x + self.CARD_W / 2, y + self.CARD_H / 2,
-                                    text=text, font=("Helvetica", 14, "bold"), fill=fg)
+    def submit(self, action):
+        if self.game.finished or self.game.current != 0:
+            return
+        try:
+            self.game.apply(action)
+        except ValueError as error:
+            messagebox.showwarning('Недопустимый ход', str(error))
+            return
+        self.selected = None
+        self.draw()
+        if self.game.finished:
+            messagebox.showinfo('Партия завершена', self.result())
+        self.schedule_bot()
 
     def draw(self):
-        c = self.canvas
-        c.delete("all")
         g = self.game
-        c.create_text(450, 20, fill="white", font=("Helvetica", 12),
-                      text=f"Колода: {len(g.deck)}   Рука: {len(g.player_hand)}")
+        old_view = getattr(self, 'view', None)
+        bg, panel, gold, mint = '#10232b', '#1b3941', '#ffd58a', '#8ce0c6'
+        view = tk.Frame(self.root, bg=bg)
+        view.place(relx=0, rely=0, relwidth=1, relheight=1)
+        canvas = tk.Canvas(view, bg=bg, highlightthickness=0)
+        scroll = tk.Scrollbar(view, orient='vertical', command=canvas.yview)
+        scroll.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+        canvas.configure(yscrollcommand=scroll.set)
+        root = tk.Frame(canvas, bg=bg)
+        content = canvas.create_window((0, 0), window=root, anchor='nw')
+        root.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
+        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(content, width=e.width))
+        self.view = view
 
-        # Противник (верх)
-        for i, lane in enumerate(g.ai_lanes):
-            self.lane_box(40 + i * 400, 40, lane, f"ИИ {i+1}")
+        def text(parent, title, size=13, color='white', **kw):
+            return tk.Label(parent, text=title, fg=color, bg=parent['bg'],
+                            font=('Helvetica', size, 'bold'), **kw)
 
-        # Игрок (низ)
-        for i, lane in enumerate(g.player_lanes):
-            self.lane_box(40 + i * 400, 330, lane, f"Вы {i+1}")
+        def button(parent, title, command, active=False):
+            return tk.Button(parent, text=title, command=command, padx=8, pady=6,
+                             bg=gold if active else '#315461',
+                             fg=bg if active else 'white', font=('Helvetica', 13, 'bold'))
 
-        # Рука игрока
-        for i, card in enumerate(g.player_hand):
-            self.draw_card(40 + i * 90, 470, f"{card[0]}{card[1]}",
-                           selected=(g.selected == i))
-        p, a = g.score()
-        status = f"Вы: {p}   ИИ: {a}"
-        if g.over:
-            if p > a:
-                status += "   -- ПОБЕДА!"
-            elif a > p:
-                status += "   -- ПОРАЖЕНИЕ"
-            else:
-                status += "   -- НИЧЬЯ"
-            messagebox.showinfo("Игра окончена", status)
-        self.info.config(text=status)
+        top = tk.Frame(root, bg=bg)
+        top.pack(fill='x', padx=16, pady=10)
+        text(top, 'КАРАВАН', 19, gold).pack(side='left')
+        button(top, 'Новая партия', self.reset).pack(side='right', padx=4)
+        button(top, 'Правила', lambda: messagebox.showinfo('Правила', RULES)).pack(side='right')
+        if g.finished:
+            title = self.result()
+        else:
+            phase = 'Формирование караванов' if g.setup else 'Основная игра'
+            title = f'{phase} • Ход {g.turn} • {g.players[g.current].name}'
+        text(root, title, 16, mint).pack()
+        text(root, '\n'.join(g.log[-3:]), 11, wraplength=850).pack(pady=5)
+        leaders = g.leaders()
+        hand = g.players[0].hand
+        actions = g.legal_actions() if g.current == 0 else []
+        targets = {(a.owner, a.port, a.target): a for a in actions
+                   if a.kind == 'play' and a.index == self.selected}
+        field = tk.Frame(root, bg=bg)
+        field.pack(fill='x', padx=16, pady=5)
+        for port, (name, low, high) in enumerate(PORTS):
+            box = tk.Frame(field, bg=panel, padx=5, pady=6)
+            box.grid(row=0, column=port, padx=4, sticky='nsew')
+            field.columnconfigure(port, weight=1, uniform='ports')
+            text(box, f'{name} • цель {low}–{high}', 15, gold).pack()
+            result = {0: 'Вы лидируете', 1: 'Соперник лидирует', None: 'Нет лидера'}[leaders[port]]
+            text(box, result, 13, mint).pack()
+            for side in (1, 0):
+                caravan = g.players[side].caravans[port]
+                row = caravan.loads
+                value = caravan.total()
+                arrow = {0: '·', 1: '↑', -1: '↓'}[caravan.direction]
+                color = mint if leaders[port] == side else '#ff9782' if value > high else 'white'
+                note = (f'не хватает {low-value}' if value < low else
+                        f'перебор на {value-high}' if value > high else 'в пределах цели')
+                text(box, f'{g.players[side].name}: {value}  {arrow} {caravan.suit}', 14, color).pack(pady=3)
+                text(box, note, 12, color).pack()
+                strip = tk.Frame(box, bg=panel)
+                strip.pack(fill='x', pady=3)
+                for index, item in enumerate(row):
+                    target = (side, port, index)
+                    # Вертикальная раскладка не обрезает длинные ряды.
+                    if target in targets:
+                        widget = button(strip, str(item), lambda a=targets[target]: self.submit(a), True)
+                    else:
+                        widget = text(strip, str(item), 13, wraplength=230)
+                    widget.pack(fill='x', pady=2)
+                target = (side, port, len(row))
+                if target in targets:
+                    button(strip, '+', lambda a=targets[target]: self.submit(a), True).pack(fill='x')
+                elif not row:
+                    text(strip, '—', 14).pack()
+                dismantle = Action('dismantle', owner=side, port=port)
+                if dismantle in actions:
+                    button(box, 'Снести свой караван', lambda a=dismantle: self.submit(a)).pack(pady=4)
+        if g.finished:
+            text(root, 'Партия завершена. Начните новую партию.', 14, gold).pack(pady=10)
+        elif g.current == 1:
+            text(root, 'Соперник выбирает ход…', 14, gold).pack(pady=10)
+        else:
+            hint = 'Выберите карту из руки'
+            if self.selected is not None:
+                hint = 'Нажмите «+» или выделенную карту' if targets else 'Нет целей. Выберите другую карту или замените эту.'
+            text(root, hint, 13, gold, wraplength=850).pack(pady=4)
+            rack = tk.Frame(root, bg=bg)
+            rack.pack(pady=10)
+            for index, card in enumerate(hand):
+                widget = button(rack, str(card), lambda i=index: self.choose(i), index == self.selected)
+                widget.config(font=('Helvetica', 18, 'bold'), width=3, pady=20,
+                              bg=gold if index == self.selected else '#f5eedc',
+                              fg='#a53630' if card.suit in '♥♦' else bg)
+                widget.pack(side='left', padx=4)
+            replace = Action('replace', self.selected if self.selected is not None else -1)
+            if replace in actions:
+                button(root, 'Заменить выбранную карту', lambda: self.submit(replace)).pack(pady=4)
+            if Action('pass') in actions:
+                button(root, 'Нет действий — пропустить', lambda: self.submit(Action('pass'))).pack()
+        text(root, 'J убрать • Q развернуть • K удвоить | В колоде: ' + str(len(g.players[0].deck)), 12, mint).pack(pady=8)
+        root.update_idletasks()
+        view.lift()
+        if old_view is not None:
+            old_view.destroy()
 
-    def on_click(self, event):
-        g = self.game
-        if g.over:
-            return
-        x, y = event.x, event.y
-        # Выбор карты в руке
-        if 470 <= y <= 470 + self.CARD_H:
-            for i in range(len(g.player_hand)):
-                x0 = 40 + i * 90
-                if x0 <= x <= x0 + self.CARD_W:
-                    g.selected = i
-                    self.draw()
-                    return
-        # Выбор каравана игрока
-        if 330 <= y <= 450 and g.selected is not None:
-            for i in range(LANES):
-                x0 = 40 + i * 400
-                if x0 <= x <= x0 + LANE_SIZE * 80 + 10:
-                    if g.play_player(i):
-                        self.draw()
-                    return
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+    except ModuleNotFoundError as error:
+        system_python = '/usr/bin/python3'
+        if (error.name in ('tkinter', '_tkinter') and sys.platform == 'darwin'
+                and os.path.isfile(system_python) and not os.path.samefile(sys.executable, system_python)
+                and not os.environ.get('PORTS_SYSTEM_PYTHON')):
+            os.environ['PORTS_SYSTEM_PYTHON'] = '1'
+            os.execv(system_python, [system_python, os.path.abspath(__file__)])
+        raise SystemExit('Нужен Python с поддержкой tkinter.') from error
     root = tk.Tk()
-    App(root)
+    Table(root)
     root.mainloop()
