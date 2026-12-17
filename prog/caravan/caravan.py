@@ -5,11 +5,16 @@ import os
 try:
     from .game import Game, Action
     from .bot import choose_action
+    from .deck_builder import load_available, validate_deck
 except ImportError:
     from game import Game, Action
     from bot import choose_action
+    from deck_builder import load_available, validate_deck
 
 PORTS = [(f'Караван {i}', 21, 26) for i in range(1, 4)]
+
+
+
 
 
 
@@ -20,7 +25,9 @@ RULES = '''Цель каждого каравана — 21–26. Когда во
 
 Начало: 8 карт. Выложите по одной числовой карте в каждый
 свой караван без добора; затем в руке максимум 5 карт.
-Неподходящую карту можно заменить, если колода не пуста.
+При подготовке замена запрещена. Раздача с менее чем тремя
+числовыми картами повторяется до начала партии.
+В основной игре карту можно заменить, если колода не пуста.
 
 Выберите карту, затем подсвеченную цель. A = 1.
 Вторая карта задаёт направление. Соблюдайте его либо
@@ -38,7 +45,13 @@ Q — на последнюю карту: сменить масть и разв�
 подряд — ничья. После вашего действия отвечает соперник.
 
 Учебная версия: рука 8/3/5 и возврат после сноса заданы
-преподавателем. Джокеров и редактора колод нет.'''
+преподавателем. Джокеров нет.
+
+Перед партией выберите от 30 до 52 доступных карт.
+Список доступных карт задаётся в deck_config.json.
+Во время партии состав колоды менять нельзя.
+После розыгрыша добор автоматический. Чтобы взять другую карту
+вместо выбранной, нажмите кнопку колоды: замена занимает ход.'''
 
 
 class Table:
@@ -50,26 +63,70 @@ class Table:
         from tkinter import messagebox
         self.root = root
         self.bot_job = None
+        self.deck_selection = None
+        self.editor = None
+        self.table_view = None
+        self.game = None
+        self.selected = None
         root.title('Караван')
-        root.geometry('1040x780')
-        root.minsize(900, 680)
-        root.configure(bg='#10232b')
-        self.reset()
+        root.geometry('1360x840')
+        root.minsize(1120, 680)
+        root.configure(bg='#101b21')
+        self.open_builder()
 
     def reset(self):
         if self.bot_job is not None:
             self.root.after_cancel(self.bot_job)
             self.bot_job = None
-        self.game = Game()
+        self.game = Game(player_cards=self.deck_selection)
         self.selected = None
+        if self.editor is not None and self.editor.window.winfo_exists():
+            self.editor.window.destroy()
+        self.editor = None
         self.draw()
+
+    def open_builder(self):
+        if self.editor is not None and self.editor.window.winfo_exists():
+            self.editor.window.lift()
+            return
+        try:
+            available = load_available()
+        except ValueError as error:
+            messagebox.showerror('Конфигурация колоды', str(error))
+            return
+        try:
+            from .deck_editor import DeckEditor
+        except ImportError:
+            from deck_editor import DeckEditor
+        if self.bot_job is not None:
+            self.root.after_cancel(self.bot_job)
+            self.bot_job = None
+
+        def start(cards):
+            validate_deck(cards, available)
+            self.deck_selection = cards
+            self.reset()
+
+        if self.table_view is not None:
+            self.table_view.frame.pack_forget()
+        self.editor = DeckEditor(self.root, available,
+                                 self.deck_selection if self.deck_selection is not None else available,
+                                 start)
+        self.view = self.editor.window
+        if self.game is not None:
+            def cancel():
+                self.editor.window.destroy()
+                self.editor = None
+                self.draw()
+                self.schedule_bot()
+            tk.Button(self.editor.window, text='Вернуться к партии', command=cancel).pack(pady=8)
 
     def result(self):
         return 'Ничья' if self.game.draw else 'Победа!' if self.game.winner == 0 else 'Поражение'
 
     def bot_step(self):
         self.bot_job = None
-        if not self.game.finished and self.game.current == 1:
+        if self.game is not None and self.editor is None and not self.game.finished and self.game.current == 1:
             self.game.apply(choose_action(self.game))
             self.draw()
             if self.game.finished:
@@ -77,17 +134,49 @@ class Table:
             self.schedule_bot()
 
     def schedule_bot(self):
-        if not self.game.finished and self.game.current == 1 and self.bot_job is None:
+        if (self.game is not None and self.editor is None and not self.game.finished
+                and self.game.current == 1 and self.bot_job is None):
             self.bot_job = self.root.after(350, self.bot_step)
 
     def choose(self, index):
-        if self.game.finished or self.game.current != 0:
+        if self.game is None or self.editor is not None or self.game.finished or self.game.current != 0:
             return
         self.selected = None if index == self.selected else index
-        self.draw()
+        self.refresh_selection()
+
+    def refresh_selection(self):
+        """Обновить выделение на существующих виджетах без перестройки поля."""
+        active = not self.game.finished and self.game.current == 0
+        actions = self.game.legal_actions() if active else []
+        targets = {(a.owner, a.port, a.target): a for a in actions
+                   if a.kind == 'play' and a.index == self.selected}
+        for index, widget in self.hand_widgets.items():
+            widget.configure(bg='#ffd58a' if index == self.selected else '#f5eedc',
+                             relief='solid' if index == self.selected else 'flat')
+        for target, widget in self.target_widgets.items():
+            action = targets.get(target)
+            widget.configure(
+                state='normal' if action is not None else 'disabled',
+                bg='#ffd58a' if action is not None else '#263d43',
+                                activebackground='#ffe5b4',
+                                fg='#10232b' if action is not None else '#e8e1d1',
+                command=(lambda a=action: self.submit(a)) if action is not None else (lambda: None))
+        hint = 'Выберите карту из руки'
+        if self.selected is not None:
+            hint = ('Нажмите «+» или выделенную карту' if targets else
+                    'При подготовке выберите числовую карту.' if self.game.setup else
+                    'Нет целей. Выберите другую карту или замените эту.')
+        self.hint_widget.configure(text=hint)
+        replace = Action('replace', self.selected if self.selected is not None else -1)
+        self.replace_widget.configure(
+            state='normal' if replace in actions else 'disabled',
+            command=lambda: self.submit(replace))
+        self.deck_widget.configure(state='normal' if replace in actions else 'disabled',
+                                   command=lambda: self.submit(replace))
+
 
     def submit(self, action):
-        if self.game.finished or self.game.current != 0:
+        if self.game is None or self.editor is not None or self.game.finished or self.game.current != 0:
             return
         try:
             self.game.apply(action)
@@ -100,113 +189,22 @@ class Table:
             messagebox.showinfo('Партия завершена', self.result())
         self.schedule_bot()
 
+    def show_rules(self):
+        messagebox.showinfo('Правила', RULES)
+
     def draw(self):
-        g = self.game
-        old_view = getattr(self, 'view', None)
-        bg, panel, gold, mint = '#10232b', '#1b3941', '#ffd58a', '#8ce0c6'
-        view = tk.Frame(self.root, bg=bg)
-        view.place(relx=0, rely=0, relwidth=1, relheight=1)
-        canvas = tk.Canvas(view, bg=bg, highlightthickness=0)
-        scroll = tk.Scrollbar(view, orient='vertical', command=canvas.yview)
-        scroll.pack(side='right', fill='y')
-        canvas.pack(side='left', fill='both', expand=True)
-        canvas.configure(yscrollcommand=scroll.set)
-        root = tk.Frame(canvas, bg=bg)
-        content = canvas.create_window((0, 0), window=root, anchor='nw')
-        root.bind('<Configure>', lambda e: canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(content, width=e.width))
-        self.view = view
-
-        def text(parent, title, size=13, color='white', **kw):
-            return tk.Label(parent, text=title, fg=color, bg=parent['bg'],
-                            font=('Helvetica', size, 'bold'), **kw)
-
-        def button(parent, title, command, active=False):
-            return tk.Button(parent, text=title, command=command, padx=8, pady=6,
-                             bg=gold if active else '#315461',
-                             fg=bg if active else 'white', font=('Helvetica', 13, 'bold'))
-
-        top = tk.Frame(root, bg=bg)
-        top.pack(fill='x', padx=16, pady=10)
-        text(top, 'КАРАВАН', 19, gold).pack(side='left')
-        button(top, 'Новая партия', self.reset).pack(side='right', padx=4)
-        button(top, 'Правила', lambda: messagebox.showinfo('Правила', RULES)).pack(side='right')
-        if g.finished:
-            title = self.result()
-        else:
-            phase = 'Формирование караванов' if g.setup else 'Основная игра'
-            title = f'{phase} • Ход {g.turn} • {g.players[g.current].name}'
-        text(root, title, 16, mint).pack()
-        text(root, '\n'.join(g.log[-3:]), 11, wraplength=850).pack(pady=5)
-        leaders = g.leaders()
-        hand = g.players[0].hand
-        actions = g.legal_actions() if g.current == 0 else []
-        targets = {(a.owner, a.port, a.target): a for a in actions
-                   if a.kind == 'play' and a.index == self.selected}
-        field = tk.Frame(root, bg=bg)
-        field.pack(fill='x', padx=16, pady=5)
-        for port, (name, low, high) in enumerate(PORTS):
-            box = tk.Frame(field, bg=panel, padx=5, pady=6)
-            box.grid(row=0, column=port, padx=4, sticky='nsew')
-            field.columnconfigure(port, weight=1, uniform='ports')
-            text(box, f'{name} • цель {low}–{high}', 15, gold).pack()
-            result = {0: 'Вы лидируете', 1: 'Соперник лидирует', None: 'Нет лидера'}[leaders[port]]
-            text(box, result, 13, mint).pack()
-            for side in (1, 0):
-                caravan = g.players[side].caravans[port]
-                row = caravan.loads
-                value = caravan.total()
-                arrow = {0: '·', 1: '↑', -1: '↓'}[caravan.direction]
-                color = mint if leaders[port] == side else '#ff9782' if value > high else 'white'
-                note = (f'не хватает {low-value}' if value < low else
-                        f'перебор на {value-high}' if value > high else 'в пределах цели')
-                text(box, f'{g.players[side].name}: {value}  {arrow} {caravan.suit}', 14, color).pack(pady=3)
-                text(box, note, 12, color).pack()
-                strip = tk.Frame(box, bg=panel)
-                strip.pack(fill='x', pady=3)
-                for index, item in enumerate(row):
-                    target = (side, port, index)
-                    # Вертикальная раскладка не обрезает длинные ряды.
-                    if target in targets:
-                        widget = button(strip, str(item), lambda a=targets[target]: self.submit(a), True)
-                    else:
-                        widget = text(strip, str(item), 13, wraplength=230)
-                    widget.pack(fill='x', pady=2)
-                target = (side, port, len(row))
-                if target in targets:
-                    button(strip, '+', lambda a=targets[target]: self.submit(a), True).pack(fill='x')
-                elif not row:
-                    text(strip, '—', 14).pack()
-                dismantle = Action('dismantle', owner=side, port=port)
-                if dismantle in actions:
-                    button(box, 'Снести свой караван', lambda a=dismantle: self.submit(a)).pack(pady=4)
-        if g.finished:
-            text(root, 'Партия завершена. Начните новую партию.', 14, gold).pack(pady=10)
-        elif g.current == 1:
-            text(root, 'Соперник выбирает ход…', 14, gold).pack(pady=10)
-        else:
-            hint = 'Выберите карту из руки'
-            if self.selected is not None:
-                hint = 'Нажмите «+» или выделенную карту' if targets else 'Нет целей. Выберите другую карту или замените эту.'
-            text(root, hint, 13, gold, wraplength=850).pack(pady=4)
-            rack = tk.Frame(root, bg=bg)
-            rack.pack(pady=10)
-            for index, card in enumerate(hand):
-                widget = button(rack, str(card), lambda i=index: self.choose(i), index == self.selected)
-                widget.config(font=('Helvetica', 18, 'bold'), width=3, pady=20,
-                              bg=gold if index == self.selected else '#f5eedc',
-                              fg='#a53630' if card.suit in '♥♦' else bg)
-                widget.pack(side='left', padx=4)
-            replace = Action('replace', self.selected if self.selected is not None else -1)
-            if replace in actions:
-                button(root, 'Заменить выбранную карту', lambda: self.submit(replace)).pack(pady=4)
-            if Action('pass') in actions:
-                button(root, 'Нет действий — пропустить', lambda: self.submit(Action('pass'))).pack()
-        text(root, 'J убрать • Q развернуть • K удвоить | В колоде: ' + str(len(g.players[0].deck)), 12, mint).pack(pady=8)
-        root.update_idletasks()
-        view.lift()
-        if old_view is not None:
-            old_view.destroy()
+        if self.game is None:
+            return
+        if self.table_view is None:
+            try:
+                from .table_view import TableView
+            except ImportError:
+                from table_view import TableView
+            self.table_view = TableView(self)
+        elif not self.table_view.frame.winfo_manager():
+            self.table_view.frame.pack(fill='both', expand=True)
+        self.view = self.table_view.frame
+        self.table_view.update()
 
 
 if __name__ == '__main__':
@@ -221,6 +219,8 @@ if __name__ == '__main__':
             os.environ['PORTS_SYSTEM_PYTHON'] = '1'
             os.execv(system_python, [system_python, os.path.abspath(__file__)])
         raise SystemExit('Нужен Python с поддержкой tkinter.') from error
+        
     root = tk.Tk()
-    Table(root)
+    table = Table(root)
+    
     root.mainloop()

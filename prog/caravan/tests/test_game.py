@@ -4,6 +4,7 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cards import Card, Deck
@@ -104,6 +105,20 @@ class CaravanTests(unittest.TestCase):
         self.assertEqual(row.direction, 1)
         self.assertEqual(row.suit, '♣')
 
+    def test_jack_recalculates_direction(self):
+        row = Caravan()
+        for rank in (3, 6, 9):
+            row.add(card(rank))
+        row.play(card('Q', '♥'), 2)
+        self.assertEqual(row.direction, -1)
+        row.play(card('J'), 2)
+        self.assertEqual(row.direction, 1)
+        self.assertEqual(row.suit, '♠')
+        row.play(card('J'), 0)
+        self.assertEqual(row.direction, 0)
+        row.play(card('J'), 0)
+        self.assertEqual(row.suit, '')
+
     def test_dismantle(self):
         row = Caravan()
         row.add(card(5))
@@ -134,16 +149,35 @@ class GameTests(unittest.TestCase):
         self.assertEqual([len(p.deck) for p in game.players], [44, 44])
         self.assertEqual(game.current, 0)
 
-    def test_setup_waits_for_second_player(self):
+    def test_setup_rejects_exchange_and_figures(self):
         game = Game(random.Random(3))
-        for player in game.players:
-            player.hand = [card(n) for n in range(1, 9)]
-        game.apply(Action('replace', 0))
-        while game.setup:
-            if game.players[1].started == 3:
-                self.assertEqual(game.current, 0)
-            game.apply(next(a for a in game.legal_actions() if a.kind == 'play'))
-        self.assertEqual([len(p.hand) for p in game.players], [5, 5])
+        game.players[0].hand[0] = card('K')
+        before = game.players[0].hand[:]
+        self.assertTrue(all(a.kind == 'play' for a in game.legal_actions()))
+        with self.assertRaises(ValueError):
+            game.apply(Action('replace', 0))
+        with self.assertRaises(ValueError):
+            game.apply(Action('play', 0, 0, 0, 0))
+        self.assertEqual(game.players[0].hand, before)
+        self.assertEqual(game.current, 0)
+
+    def test_initial_hands_are_playable(self):
+        for seed in range(200):
+            game = Game(random.Random(seed))
+            for player in game.players:
+                self.assertGreaterEqual(sum(c.is_number for c in player.hand), 3)
+                self.assertEqual(len(player.hand), 8)
+                self.assertEqual(len(player.deck), 44)
+
+    def test_unplayable_deal_is_repeated(self):
+        deck = Deck(shuffle=False)
+        numbers = [c for c in deck.cards if c.is_number]
+        figures = [c for c in deck.cards if not c.is_number]
+        deck.cards = numbers + figures
+        with patch('game.Deck', return_value=deck):
+            game = Game(random.Random(7))
+        self.assertTrue(all(sum(c.is_number for c in p.hand) >= 3 for p in game.players))
+        self.assertEqual(sum(len(p.hand) for p in game.players) + len(deck), 52)
 
     def test_wrong_action_atomic(self):
         game = normal_game()
@@ -198,6 +232,19 @@ class GameTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             game.apply(Action('replace', 0))
 
+    def test_final_move_ends_immediately(self):
+        game = normal_game()
+        for port in (0, 1):
+            set_total(game.players[0].caravans[port], 21)
+        row = game.players[0].caravans[2]
+        row.loads = [Load(card(5)), Load(card(9))]
+        game.players[0].hand[0] = card(10)
+        game.apply(Action('play', 0, 0, 2, 2))
+        self.assertTrue(game.finished)
+        self.assertEqual(game.winner, 0)
+        self.assertEqual(game.current, 0)
+        self.assertEqual(game.legal_actions(), [])
+
     def test_tie_prevents_end(self):
         game = normal_game()
         for player in game.players:
@@ -247,6 +294,26 @@ class BotTests(unittest.TestCase):
         self.assertEqual(game.players[0].hand, state.players[0].hand)
         self.assertEqual(game.turn, state.turn)
         self.assertEqual(game.players[0].deck.cards, state.players[0].deck.cards)
+
+    def test_hidden_cards_do_not_affect_choice(self):
+        game = normal_game()
+        other = copy.deepcopy(game)
+        other.players[1].hand = [card(10)] * 5
+        other.players[0].deck.cards.reverse()
+        other.players[1].deck.cards.reverse()
+        self.assertEqual(choose_action(game, random.Random(8)),
+                         choose_action(other, random.Random(8)))
+
+    def test_bot_prefers_immediate_win(self):
+        game = normal_game()
+        game.current = 1
+        for port in (0, 1):
+            set_total(game.players[1].caravans[port], 21)
+        game.players[1].caravans[2].loads = [Load(card(5)), Load(card(9))]
+        game.players[1].hand[0] = card(10)
+        game.apply(choose_action(game, random.Random(9)))
+        self.assertTrue(game.finished)
+        self.assertEqual(game.winner, 1)
 
     def test_simulations_card_conservation(self):
         for seed in range(3):

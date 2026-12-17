@@ -4,9 +4,11 @@ from dataclasses import dataclass
 try:
     from .cards import Deck
     from .models import Player
+    from .deck_builder import validate_deck
 except ImportError:
     from cards import Deck
     from models import Player
+    from deck_builder import validate_deck
 
 
 @dataclass(frozen=True)
@@ -19,10 +21,27 @@ class Action:
 
 
 class Game:
-    def __init__(self, rng=None):
-        self.players = [Player(name, Deck(rng=rng)) for name in ('Вы', 'Соперник')]
+    def __init__(self, rng=None, player_cards=None, opponent_cards=None):
+        collections = (player_cards, opponent_cards)
+        self.players = []
+        for name, cards in zip(('Вы', 'Соперник'), collections):
+            if cards is None:
+                deck = Deck(rng=rng)
+            else:
+                deck = Deck(validate_deck(cards), rng=rng)
+            self.players.append(Player(name, deck))
         for player in self.players:
             player.draw_to(8)
+            # Подготовка без обменов требует трёх числовых карт.
+            # Редкую неподходящую раздачу повторяем до начала партии.
+            for _ in range(100):
+                if sum(card.is_number for card in player.hand) >= 3:
+                    break
+                player.deck.put_back(player.hand)
+                player.hand.clear()
+                player.draw_to(8)
+            else:
+                raise ValueError('Не удалось получить три стартовые числовые карты')
         self.current = 0
         self.turn = 1
         self.winner = None
@@ -59,7 +78,7 @@ class Game:
         player = self.players[side]
         actions = []
         for index, card in enumerate(player.hand):
-            if len(player.deck):
+            if not self.setup and len(player.deck):
                 actions.append(Action('replace', index))
             for owner, other in enumerate(self.players):
                 if card.is_number and owner != side:
