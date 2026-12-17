@@ -1,4 +1,3 @@
-"""Караван — карточная игра для Python 3.9+."""
 import sys
 import os
 

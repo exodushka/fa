@@ -1,4 +1,3 @@
-"""Партия, проверка ходов и завершение игры."""
 from dataclasses import dataclass
 
 try:

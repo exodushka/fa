@@ -1,4 +1,3 @@
-"""Карты, их эффекты и безопасная колода."""
 import random
 from dataclasses import dataclass
 from typing import Union

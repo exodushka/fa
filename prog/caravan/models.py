@@ -1,4 +1,3 @@
-"""Игроки и караваны; модуль не зависит от tkinter."""
 from dataclasses import dataclass, field
 
 try:

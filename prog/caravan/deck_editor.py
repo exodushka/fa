@@ -1,4 +1,3 @@
-"""Окно подготовки колоды перед партией."""
 import random
 import tkinter as tk
 from tkinter import messagebox
