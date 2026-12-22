@@ -1,0 +1,5 @@
+passengers 2
+avg_wait 1.50
+max_wait 2
+avg_travel 5.50
+floors_moved 2

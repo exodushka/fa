@@ -1,0 +1,5 @@
+passengers 287
+avg_wait 10.98
+max_wait 71
+avg_travel 25.95
+floors_moved 1346
