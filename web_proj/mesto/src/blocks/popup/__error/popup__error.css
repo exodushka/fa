@@ -1,0 +1,10 @@
+.popup__error {
+  display: block;
+  min-height: 15px;
+  margin: 5px 0 13px;
+  font-size: 12px;
+  line-height: 15px;
+  color: #f00;
+  opacity: 0;
+  transition: opacity 0.3s;
+}

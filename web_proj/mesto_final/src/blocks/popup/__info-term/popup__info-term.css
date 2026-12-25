@@ -1,0 +1,7 @@
+.popup__info-term {
+  flex-shrink: 0;
+  padding: 1px 2px;
+  background-color: #ccc;
+  font-size: 14px;
+  line-height: 19px;
+}

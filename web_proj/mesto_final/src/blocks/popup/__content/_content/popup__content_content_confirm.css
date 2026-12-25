@@ -1,0 +1,11 @@
+.popup__content_content_confirm {
+  min-height: auto;
+}
+
+.popup__content_content_confirm .popup__form {
+  margin-top: 38px;
+}
+
+.popup__content_content_confirm .popup__button {
+  margin-top: 0;
+}

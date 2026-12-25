@@ -1,0 +1,6 @@
+.popup__info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 22px 0 0;
+}

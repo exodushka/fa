@@ -1,0 +1,7 @@
+.popup__button_disabled,
+.popup__button_disabled:hover {
+  color: #c4c4c4;
+  background: transparent;
+  border: 1px solid rgba(0, 0, 0, .2);
+  cursor: default;
+}

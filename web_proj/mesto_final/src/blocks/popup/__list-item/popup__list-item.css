@@ -1,0 +1,10 @@
+.popup__list-item {
+  max-width: 105px;
+  padding: 1px 2px;
+  background-color: #ccc;
+  font-size: 14px;
+  line-height: 19px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -1,0 +1,42 @@
+/*
+  Специально для светлой темы при наличии класса.
+  Здесь окажутся стили, которые нужно переопределить принудительно,
+  переключая тему
+*/
+
+:root.theme-light {
+  /* сохраните этот селектор в приведённом виде.
+    Так стили написанные ниже будут иметь больший вес,
+    чем стили в медиазапросе предпочтений пользователя
+  */
+
+  --bg-color: #fff1f7;
+  --accent-color: #ff8dcb;
+  --accent-soft-color: #353430;
+  --text-color: #353430;
+  --title-color: #ffc2e6;
+  --title-shadow-color: #ff8dcb;
+  --section-title-color: #353430;
+  --rec-color: transparent;
+  --decor-border-color: #353430;
+  --title-decor-text-color: #353430;
+  --page-bg-image: url('../images/cover-image-light.png');
+  --theme-control-color: #353430;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg-color: #fff1f7;
+    --accent-color: #ff8dcb;
+    --accent-soft-color: #353430;
+    --text-color: #353430;
+    --title-color: #ffc2e6;
+    --title-shadow-color: #ff8dcb;
+    --section-title-color: #353430;
+    --rec-color: transparent;
+    --decor-border-color: #353430;
+    --title-decor-text-color: #353430;
+    --page-bg-image: url('../images/cover-image-light.png');
+    --theme-control-color: #353430;
+  }
+}
